@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SignPal: learn Indian Sign Language</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;800&family=Nunito:wght@400;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>🤟 SignPal</h1>
+    <div class="xp">
+      <span id="level">Level 1</span>
+      <div class="bar"><div id="xpfill"></div></div>
+      <span id="xptext">0 XP</span>
+      <span id="streak">🔥 0</span>
+    </div>
+  </header>
+
+  <nav aria-label="Sections">
+    <button data-tab="learn" class="active">📚 Learn</button>
+    <button data-tab="practice">📷 Practise</button>
+    <button data-tab="quiz">🎯 Quiz</button>
+    <button data-tab="tutor">💬 Tutor</button>
+  </nav>
+
+  <main>
+    <section id="learn" class="tab active" aria-labelledby="learn-title">
+      <div class="learn-intro">
+        <p class="eyebrow">Learn Indian Sign Language</p>
+        <h2 id="learn-title">Explore the signs</h2>
+        <p>Learn signs you can use, practise short exchanges, and build toward communicating in ISL.</p>
+      </div>
+      <section class="conversation-course" aria-labelledby="course-title">
+        <div class="course-heading">
+          <div>
+            <p class="eyebrow">A guided path</p>
+            <h2 id="course-title">Practise real conversations</h2>
+            <p>Watch a dictionary sign, choose a response, and try the exchange at your own pace. The phrases are sourced videos; the app does not invent signs.</p>
+          </div>
+          <p id="courseProgress" class="course-progress" role="status"></p>
+        </div>
+        <p class="course-note">This starter path teaches useful phrases and turn-taking, not all ISL grammar. Names can be fingerspelled with the A–Z handshape cards. No camera or AI key is needed.</p>
+        <div id="conversationModules" class="conversation-modules"></div>
+        <div id="conversationStage" class="conversation-stage" aria-live="polite">
+          <p>Choose “Meet someone” to begin. You can replay lessons whenever you like.</p>
+        </div>
+      </section>
+      <div class="chart-tabs" aria-label="Sign charts">
+        <button type="button" data-chart="alphabet" aria-pressed="true">A–Z Alphabet</button>
+        <button type="button" data-chart="numbers" aria-pressed="false">Numbers</button>
+        <button type="button" data-chart="phrases" aria-pressed="false">Everyday signs</button>
+      </div>
+      <p id="chartDescription" class="chart-description" aria-live="polite"></p>
+      <div id="chartGrid" class="sign-grid"></div>
+      <p class="learn-source">Sign images are from the <a href="https://github.com/RealSign62/RealSign-Indian-Sign-Language-Dataset" target="_blank" rel="noopener noreferrer">RealSign ISL alphabet dataset (CC0)</a>. Animated vocabulary is sourced from the <a href="https://huggingface.co/datasets/silentone0725/Indian_Sign_Language_Data.gov_Rencoded" target="_blank" rel="noopener noreferrer">ISLRTC dictionary video collection</a>. See the <a href="https://islrtc.nic.in/isl-dictionary/" target="_blank" rel="noopener noreferrer">official ISLRTC dictionary</a>.</p>
+    </section>
+
+    <section id="practice" class="tab">
+      <p class="privacy-note">Camera video stays in your browser; only extracted hand landmarks are sent to the SignPal server for recognition, never to an AI provider. A public host receives those coordinates to classify them; SignPal does not save them. Gesture typing needs a validated A–Z model; sign practice uses a separate vocabulary model. Both are experimental and may be wrong.</p>
+      <div class="row">
+        <label for="target">Sign to practise</label>
+        <select id="target"></select>
+        <button id="start">Start camera and sign</button>
+      </div>
+      <div class="stage">
+        <video id="video" autoplay playsinline muted></video>
+        <canvas id="overlay"></canvas>
+        <div id="count" aria-live="polite"></div>
+      </div>
+      <div id="result" aria-live="polite">Checking for a trained local sign model. Camera tracking needs no API key.</div>
+      <div class="gesture-typing" aria-labelledby="typing-title">
+        <h3 id="typing-title">Fingerspelling to text</h3>
+        <p>Hold an ISL alphabet handshape steady to type it. Lift your hand briefly between letters.</p>
+        <label class="sr-only" for="gestureText">Text typed from ISL handshapes</label>
+        <textarea id="gestureText" rows="3" maxlength="500" placeholder="Recognized letters will appear here"></textarea>
+        <div class="typing-controls">
+          <button id="typingStart" type="button" disabled>Start gesture typing</button>
+          <button id="typingStop" type="button" disabled>Stop</button>
+          <button id="typingSpace" type="button">Space</button>
+          <button id="typingBackspace" type="button">Backspace</button>
+          <button id="typingClear" type="button">Clear</button>
+        </div>
+        <p id="typingStatus" role="status" aria-live="polite">Checking the local ISL letter model…</p>
+        <p class="typing-note">Recognition may mistake similar handshapes. Review the text as you type; this is a learning aid, not a substitute for an ISL conversation partner.</p>
+      </div>
+    </section>
+
+    <section id="quiz" class="tab"><div id="quizbox"></div></section>
+
+    <section id="tutor" class="tab">
+      <div id="chat" aria-live="polite"></div>
+      <form id="chatform">
+        <input id="chatinput" type="text" placeholder="Ask about a sign, a word, or ISL" autocomplete="off">
+        <button>Send</button>
+      </form>
+    </section>
+  </main>
+
+  <dialog id="lessonDialog" aria-labelledby="viewerTitle">
+    <div class="viewer">
+      <button id="closeViewer" class="viewer-close" type="button" aria-label="Close sign viewer" autofocus>×</button>
+      <div id="viewerMedia" class="viewer-media"></div>
+      <div class="viewer-info">
+        <p id="viewerCategory" class="eyebrow"></p>
+        <h2 id="viewerTitle"></h2>
+        <p id="viewerTip"></p>
+        <div class="viewer-controls">
+          <button id="previousSign" type="button" aria-label="Previous sign">← Previous</button>
+          <span id="viewerPosition" aria-live="polite"></span>
+          <button id="nextSign" type="button" aria-label="Next sign">Next →</button>
+        </div>
+        <a id="viewerSource" class="viewer-source" target="_blank" rel="noopener noreferrer"></a>
+      </div>
+    </div>
+  </dialog>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
