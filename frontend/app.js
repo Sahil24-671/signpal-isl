@@ -1,6 +1,7 @@
 import { LESSONS } from "./lessons.js";
 import { CONVERSATIONS } from "./conversations.js";
 import { getLatestHandLandmarks, initCamera, recordLandmarks, stopCamera } from "./camera.js";
+import { createLocalTutor } from "./tutor.mjs";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -40,7 +41,7 @@ const tabs = document.querySelectorAll("nav button");
 tabs.forEach((b) => b.addEventListener("click", () => {
   tabs.forEach((x) => x.classList.toggle("active", x === b));
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.id === b.dataset.tab));
-  if (b.dataset.tab !== "practice" && typingRunning) {
+  if (b.dataset.tab !== "practice") {
     typingRunning = false;
     stopCamera();
   }
@@ -419,10 +420,13 @@ $("#start").addEventListener("click", async () => {
   const out = $("#result"), count = $("#count");
   out.replaceChildren("Starting the camera…");
   try {
-    await initCamera($("#video"), $("#overlay"));
+    await initCamera($("#video"), $("#overlay"), {
+      onStatus: (message) => { out.textContent = message; },
+      onError: (error) => { out.textContent = error.message; },
+    });
     if (!await localModelReady) {
       count.textContent = "";
-      out.textContent = "Camera tracking is active. Sign checking will work when a local model has been trained.";
+      out.textContent = "Camera tracking is active. This deployment has no vocabulary-sign model, so it cannot identify signs in this practice yet. A–Z fingerspelling is available in Gesture typing.";
       return;
     }
     for (let n = 3; n > 0; n--) { count.textContent = n; await sleep(800); }
@@ -589,7 +593,10 @@ typingStart.addEventListener("click", async () => {
   try {
     if (!await letterModelReady) return;
     typingStatus.textContent = "Starting the camera…";
-    await initCamera($("#video"), $("#overlay"));
+    await initCamera($("#video"), $("#overlay"), {
+      onStatus: (message) => { typingStatus.textContent = message; },
+      onError: (error) => { typingStatus.textContent = error.message; },
+    });
     typingRunning = true;
     typingStop.disabled = false;
     typingStatus.textContent = "Show one ISL alphabet handshape and hold it steady.";
@@ -642,7 +649,7 @@ function nextQuestion() {
 }
 
 /* ---------- tutor chat ---------- */
-const history = [];
+const localTutor = createLocalTutor(LESSONS, CONVERSATIONS);
 function bubble(who, text) {
   const el = document.createElement("div");
   el.className = `bubble ${who}`; el.textContent = text;
@@ -655,15 +662,19 @@ $("#chatform").addEventListener("submit", async (e) => {
   if (!text) return;
   input.value = "";
   bubble("me", text);
-  history.push({ role: "user", content: text });
   const wait = bubble("bot", "…");
-  try {
-    const { reply } = await post("/api/tutor", { messages: history });
-    wait.textContent = reply;
-    history.push({ role: "assistant", content: reply });
-  } catch (err) { wait.textContent = err.message; history.pop(); }
+  const answer = localTutor.reply(text);
+  wait.textContent = answer.text;
+  if (answer.sourceUrl) {
+    const source = document.createElement("a");
+    source.href = answer.sourceUrl;
+    source.target = "_blank";
+    source.rel = "noopener noreferrer";
+    source.textContent = `Source: ${answer.sourceLabel}`;
+    wait.append(document.createElement("br"), source);
+  }
 });
 
-bubble("bot", "Hi! I'm your sign language tutor. Ask me anything about Indian Sign Language.");
+bubble("bot", "Hi! I'm SignPal’s local tutor. I match your questions to the lessons and conversation examples included here. Your chat stays in this browser; I won’t invent signs. Ask about an A–Z letter, a phrase, or one of the guided conversations.");
 renderChart();
 renderProgress();

@@ -9,23 +9,98 @@ let landmarker, video, canvas, ctx;
 let latest = [];   // hands seen in the newest frame: [[ [x, y] x21 ], ...]
 let lastTime = -1;
 let animationFrame;
+let onCameraError = () => {};
+let onCameraStatus = () => {};
 
-export async function initCamera(videoEl, canvasEl) {
+function waitForVideoMetadata(videoEl) {
+  if (videoEl.readyState >= 1 && videoEl.videoWidth > 0) return Promise.resolve();
+
+  return new Promise((resolve, reject) => {
+    let timer;
+    const cleanup = () => {
+      videoEl.removeEventListener("loadedmetadata", onLoaded);
+      videoEl.removeEventListener("error", onError);
+      window.clearTimeout(timer);
+    };
+    const onLoaded = () => {
+      cleanup();
+      resolve();
+    };
+    const onError = () => {
+      cleanup();
+      reject(new Error("The camera opened, but the browser could not read its video stream."));
+    };
+
+    videoEl.addEventListener("loadedmetadata", onLoaded, { once: true });
+    videoEl.addEventListener("error", onError, { once: true });
+    timer = window.setTimeout(() => {
+      cleanup();
+      reject(new Error("The camera was allowed, but no video frames arrived. Check that another app is not using the webcam."));
+    }, 10000);
+  });
+}
+
+export async function initCamera(videoEl, canvasEl, callbacks = {}) {
   video = videoEl; canvas = canvasEl; ctx = canvas.getContext("2d");
-  if (!landmarker) {
-    landmarker = await HandLandmarker.createFromOptions(await FilesetResolver.forVisionTasks(WASM), {
-      baseOptions: { modelAssetPath: MODEL },
-      runningMode: "VIDEO",
-      numHands: 2,
+  onCameraError = callbacks.onError || (() => {});
+  onCameraStatus = callbacks.onStatus || (() => {});
+
+  if (!ctx) throw new Error("The camera overlay could not be initialized.");
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error("Camera access requires HTTPS or localhost in a supported browser.");
+  }
+
+  const liveStream = video.srcObject
+    && video.srcObject.getVideoTracks().some((track) => track.readyState === "live");
+  if (!liveStream) {
+    if (video.srcObject) video.srcObject.getTracks().forEach((track) => track.stop());
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: 640, height: 480 },
+      audio: false,
     });
+    const metadataReady = waitForVideoMetadata(video);
+    video.srcObject = stream;
+    try {
+      await metadataReady;
+    } catch (error) {
+      stream.getTracks().forEach((track) => track.stop());
+      video.srcObject = null;
+      throw error;
+    }
   }
-  if (!video.srcObject) {
-    video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: false });
-    await new Promise((resolve) => (video.onloadedmetadata = resolve));
+
+  try {
     await video.play();
+  } catch (error) {
+    if (!liveStream && video.srcObject) {
+      video.srcObject.getTracks().forEach((track) => track.stop());
+      video.srcObject = null;
+    }
+    throw new Error(`Camera permission was granted, but video playback failed: ${error.message}`);
   }
+  if (!video.videoWidth || !video.videoHeight) {
+    throw new Error("The camera is on, but the browser is not receiving video frames.");
+  }
+
   canvas.width = video.videoWidth;
   canvas.height = video.videoHeight;
+
+  if (!landmarker) {
+    onCameraStatus("Camera is on. Loading hand tracking…");
+    try {
+      landmarker = await HandLandmarker.createFromOptions(
+        await FilesetResolver.forVisionTasks(WASM),
+        {
+          baseOptions: { modelAssetPath: MODEL },
+          runningMode: "VIDEO",
+          numHands: 2,
+        },
+      );
+    } catch (error) {
+      throw new Error(`Camera is on, but hand tracking could not load: ${error.message}`);
+    }
+  }
+
   if (animationFrame === undefined) {
     lastTime = -1;
     loop();
@@ -38,10 +113,16 @@ function loop() {
     return;
   }
   if (video.currentTime !== lastTime) {
-    lastTime = video.currentTime;
-    const res = landmarker.detectForVideo(video, performance.now());
-    latest = res.landmarks.map((hand) => hand.map((p) => [p.x, p.y]));
-    draw();
+    try {
+      lastTime = video.currentTime;
+      const res = landmarker.detectForVideo(video, performance.now());
+      latest = res.landmarks.map((hand) => hand.map((p) => [p.x, p.y]));
+      draw();
+    } catch (error) {
+      animationFrame = undefined;
+      onCameraError(new Error(`Hand tracking stopped: ${error.message}`));
+      return;
+    }
   }
   animationFrame = requestAnimationFrame(loop);
 }
@@ -97,4 +178,6 @@ export function stopCamera() {
   latest = [];
   lastTime = -1;
   if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height);
+  onCameraError = () => {};
+  onCameraStatus = () => {};
 }

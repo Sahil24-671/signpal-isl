@@ -1,12 +1,10 @@
-"""SignPal server: serves the website, local sign checks, and tutor-provider failover."""
+"""SignPal server: serves the website and local sign-model inference."""
 import logging
-import os
 import sys
 from pathlib import Path
 
 import joblib
 import numpy as np
-from dotenv import load_dotenv
 from flask import Flask, jsonify, request, send_from_directory
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -14,8 +12,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ml.features import FRAME_DIM, frame_vec, sequence_features
-
-load_dotenv(ROOT / ".env")
 
 app = Flask(__name__, static_folder=str(ROOT / "frontend"), static_url_path="")
 app.config["MAX_CONTENT_LENGTH"] = 512 * 1024
@@ -26,46 +22,6 @@ MODEL_PATH = ROOT / "ml" / "model.joblib"
 sign_model = joblib.load(MODEL_PATH) if MODEL_PATH.is_file() else None
 LETTER_MODEL_PATH = ROOT / "ml" / "letter_model.joblib"
 letter_model = joblib.load(LETTER_MODEL_PATH) if LETTER_MODEL_PATH.is_file() else None
-
-ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5")
-anthropic_client = None
-anthropic_client_error = None
-if os.getenv("ANTHROPIC_API_KEY"):
-    try:
-        from anthropic import Anthropic
-    except ImportError as error:
-        anthropic_client_error = error
-        logging.error(
-            "Anthropic SDK could not load; tutor will use its next configured provider: %s",
-            error,
-        )
-    else:
-        anthropic_client = Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"], max_retries=0)
-
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-6-luna")
-openai_client = None
-openai_client_error = None
-if os.getenv("OPENAI_API_KEY"):
-    try:
-        from openai import OpenAI
-    except ImportError as error:
-        openai_client_error = error
-        logging.error(
-            "OpenAI SDK could not load; tutor provider is unavailable: %s",
-            error,
-        )
-    else:
-        openai_client = OpenAI(api_key=os.environ["OPENAI_API_KEY"], max_retries=0)
-
-SYSTEM = (
-    "You are SignPal, a friendly, patient tutor helping a learner practise Indian Sign "
-    "Language (ISL). The learner may be a child, so use short, simple, encouraging "
-    "sentences and at most one emoji. Never invent how a sign is made; if you are not "
-    "sure, say so and suggest the official ISLRTC dictionary or a Deaf teacher. Mention "
-    "that ISL varies by region when it matters. When given a recogniser result, explain "
-    "it kindly and give ONE concrete thing to try. The recogniser is experimental and can "
-    "be wrong, so never blame the learner. Keep replies under 80 words."
-)
 
 
 @app.get("/")
@@ -211,118 +167,6 @@ def validate_landmark_hands(raw_hands):
             points.append([x, y])
         hands.append(points)
     return hands
-
-
-def clean_messages(raw):
-    msgs = []
-    for m in (raw or [])[-10:]:
-        if isinstance(m, dict) and m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str):
-            msgs.append({"role": m["role"], "content": m["content"][:1000]})
-    while msgs and msgs[0]["role"] != "user":
-        msgs.pop(0)
-    return msgs
-
-
-def generate_anthropic_reply(messages):
-    response = anthropic_client.messages.create(
-        model=ANTHROPIC_MODEL,
-        max_tokens=300,
-        system=SYSTEM,
-        messages=messages,
-    )
-    return "".join(
-        block.text for block in response.content
-        if getattr(block, "type", None) == "text"
-    ).strip()
-
-
-def generate_openai_reply(messages):
-    response = openai_client.responses.create(
-        model=OPENAI_MODEL,
-        instructions=SYSTEM,
-        input=messages,
-        max_output_tokens=300,
-    )
-    return (response.output_text or "").strip()
-
-
-def provider_status_code(error):
-    for attribute in ("status_code", "status"):
-        value = getattr(error, attribute, None)
-        if value is not None:
-            try:
-                return int(value)
-            except (TypeError, ValueError):
-                continue
-    return None
-
-
-def can_fail_over(error):
-    status_code = provider_status_code(error)
-    if status_code in {408, 409, 425, 429, 500, 502, 503, 504, 529}:
-        return True
-    if status_code in {401, 403}:
-        return True
-    error_name = type(error).__name__.lower()
-    return "timeout" in error_name or "connection" in error_name
-
-
-@app.post("/api/tutor")
-def tutor():
-    msgs = clean_messages((request.get_json(silent=True) or {}).get("messages"))
-    if not msgs:
-        return jsonify(error="Send a message first."), 400
-    provider_failures = []
-    if os.getenv("ANTHROPIC_API_KEY") and anthropic_client is None:
-        provider_failures.append("Anthropic SDK failed to load; check the server log")
-    if os.getenv("OPENAI_API_KEY") and openai_client is None:
-        provider_failures.append("OpenAI SDK failed to load; check the server log")
-
-    providers = []
-    if anthropic_client is not None:
-        providers.append(("Anthropic", generate_anthropic_reply))
-    if openai_client is not None:
-        providers.append(("OpenAI", generate_openai_reply))
-    if not providers:
-        if provider_failures:
-            return jsonify(error="No tutor providers are available: " + "; ".join(provider_failures)), 503
-        return jsonify(
-            error="Add ANTHROPIC_API_KEY and/or OPENAI_API_KEY to .env, then restart the server."
-        ), 503
-
-    for provider_name, generate_reply in providers:
-        try:
-            reply = generate_reply(msgs)
-            if not reply:
-                raise ValueError(f"{provider_name} returned an empty tutor response.")
-            return jsonify(reply=reply)
-        except Exception as error:
-            status_code = provider_status_code(error)
-            if can_fail_over(error):
-                logging.warning(
-                    "%s tutor provider unavailable (status=%s); trying the next provider",
-                    provider_name,
-                    status_code,
-                    exc_info=True,
-                )
-                if status_code == 429:
-                    reason = "rate-limited or out of API credits"
-                elif status_code in {503, 529}:
-                    reason = "temporarily overloaded"
-                elif "timeout" in type(error).__name__.lower():
-                    reason = "request timed out"
-                elif "connection" in type(error).__name__.lower():
-                    reason = "connection failed"
-                else:
-                    reason = "temporarily unavailable"
-                provider_failures.append(f"{provider_name}: {reason}")
-                continue
-            logging.exception("%s tutor provider request failed", provider_name)
-            return jsonify(
-                error=f"{provider_name} tutor request failed. Check its API key and configured model."
-            ), 502
-
-    return jsonify(error="Tutor providers unavailable: " + "; ".join(provider_failures)), 503
 
 
 if __name__ == "__main__":
